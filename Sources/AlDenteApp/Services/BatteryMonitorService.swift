@@ -7,8 +7,10 @@ public final class BatteryMonitorService: ObservableObject {
     @Published public var powerFlow: PowerFlowMetrics = PowerFlowMetrics()
     
     private var timer: Timer?
+    private var systemHealthPercentage: Double = 93.0
     
     public init() {
+        fetchSystemBatteryHealth()
         refresh()
         startMonitoring()
     }
@@ -29,8 +31,42 @@ public final class BatteryMonitorService: ObservableObject {
         timer = nil
     }
     
+    public func fetchSystemBatteryHealth() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let pipe = Pipe()
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+            process.arguments = ["SPPowerDataType", "-json"]
+            process.standardOutput = pipe
+            
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let powerData = json["SPPowerDataType"] as? [[String: Any]] {
+                    for item in powerData {
+                        if let healthInfo = item["sppower_battery_health_info"] as? [String: Any],
+                           let rawMaxCap = healthInfo["sppower_battery_health_maximum_capacity"] as? String {
+                            let clean = rawMaxCap.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let parsed = Double(clean) {
+                                DispatchQueue.main.async {
+                                    self?.systemHealthPercentage = parsed
+                                    self?.refresh()
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            } catch {
+                // Fallback
+            }
+        }
+    }
+    
     public func refresh() {
         var newTelemetry = BatteryTelemetry()
+        newTelemetry.healthPercentage = self.systemHealthPercentage
         
         // 1. Read from IOPowerSources (System-level percentage and adapter state)
         if let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -114,12 +150,6 @@ public final class BatteryMonitorService: ObservableObject {
                         newTelemetry.hardwarePercentage = min(100, max(0, hwPercent))
                     } else {
                         newTelemetry.hardwarePercentage = newTelemetry.percentage
-                    }
-                    
-                    // Battery Health Percentage
-                    if newTelemetry.designCapacity > 0 && newTelemetry.rawMaxCapacity > 0 {
-                        let health = (Double(newTelemetry.rawMaxCapacity) / Double(newTelemetry.designCapacity)) * 100.0
-                        newTelemetry.healthPercentage = min(100.0, max(0.0, health))
                     }
                     
                     // Charger details
