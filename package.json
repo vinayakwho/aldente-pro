@@ -1,0 +1,8 @@
+{
+  "name": "aldente-pro-web",
+  "version": "1.28.0",
+  "private": true,
+  "scripts": {
+    "start": "npx serve ."
+  }
+}
